@@ -1,0 +1,63 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      # docs/ is generated from the schema and the examples and must match them.
+      - name: Check generated docs are current
+        run: |
+          go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@latest generate
+          if [ -n "$(git status --porcelain docs/)" ]; then
+            echo "docs/ is out of date - run tfplugindocs generate and commit the result"
+            git --no-pager diff docs/
+            exit 1
+          fi
+
+      # Fails on an unexpected top-level entry or a hostname not on the allowlist.
+      - name: Check published files
+        run: |
+          set -u
+          fail=0
+
+          unexpected=$(git ls-files | grep -oE '^\.[^/]+' | sort -u \
+                       | grep -vE '^(\.github|\.gitignore|\.gitattributes|\.golangci\.yml|\.goreleaser\.yml)$' || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::unexpected top-level entries for a published repository:"
+            echo "$unexpected"
+            fail=1
+          fi
+
+          allowed='github\.com|nimisto\.org|pypi\.org|registry\.terraform\.io|hub\.docker\.com|docker\.io|golang\.org|go\.dev|letsencrypt\.org|acme-v02\.api\.letsencrypt\.org|cert-manager\.io|acme\.sh|go-acme\.github\.io|traefik\.io|opencontainers\.org|apache\.org|keepachangelog\.com|semver\.org|schema\.org|img\.shields\.io|example\.com|example\.net|example\.org|herokuapp\.com|google\.com|goreleaser\.com|octodns|hashicorp\.com|terraform\.io'
+          hits=$(git grep -hoE '[a-z0-9-]+(\.[a-z0-9-]+)+\.(net|com|io|org|dev|ru|tech|local)' -- . \
+                 | sort -u | grep -vE "(^|\\.)($allowed)$" || true)
+          if [ -n "$hits" ]; then
+            echo "::error::hostnames not on the permitted list appear in this repository:"
+            echo "$hits"
+            fail=1
+          fi
+
+          exit $fail

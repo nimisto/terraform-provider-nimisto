@@ -1,0 +1,55 @@
+---
+page_title: "Provider: Nimisto"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# Nimisto Provider
+
+The Nimisto provider manages DNS zones, the records inside them and DNSSEC
+signing on [Nimisto](https://nimisto.org), an open-source, self-hosted DNS panel,
+through its REST API.
+
+## Requirements
+
+- Terraform 1.0 or later.
+- A running Nimisto panel, an account on it with API access, and an API token
+  created in the panel under **Account > API Keys**. DNSSEC and secondary zones
+  are enabled per user group by the administrator.
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Authentication
+
+The address of your panel's API and the token are both required. Each is read
+from the provider block first and from the environment otherwise:
+
+```shell
+export NIMISTO_API_URL="https://api.dns.example.com/v1"
+export NIMISTO_API_TOKEN="nim_xxxxxxxxxxxxxxxxxxxx"
+terraform plan
+```
+
+Give the token only the scopes the configuration needs: `zones.read` and
+`zones.write` for `nimisto_zone` and `nimisto_dnssec`, `records.read` and
+`records.write` for `nimisto_record`.
+
+## Notes
+
+**A TTL belongs to a record set, not to a record.** Every value sharing a name
+and a type is one set with one TTL, so two `nimisto_record` resources at the same
+name and type must carry the same `ttl`, or each apply resets it.
+
+**Only `ns_group` changes a zone in place.** Every other attribute of
+`nimisto_zone` forces replacement, and replacing a zone deletes it with all of
+its records, including records Terraform does not manage.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Links
+
+- [Source and issues](https://github.com/nimisto/terraform-provider-nimisto)
+- [Website and documentation](https://nimisto.org)

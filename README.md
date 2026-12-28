@@ -1,0 +1,364 @@
+# Nimisto Terraform Provider
+
+[![Terraform Registry](https://img.shields.io/badge/terraform-registry-7B42BC?logo=terraform)](https://registry.terraform.io/providers/nimisto/nimisto/latest)
+[![Latest release](https://img.shields.io/github/v/release/nimisto/terraform-provider-nimisto?sort=semver&label=release)](https://github.com/nimisto/terraform-provider-nimisto/releases)
+[![License](https://img.shields.io/github/license/nimisto/terraform-provider-nimisto)](LICENSE)
+
+Manage DNS zones, records and DNSSEC signing on [Nimisto](https://nimisto.org),
+an open-source, self-hosted DNS panel, from Terraform, in the same plan as the infrastructure the records point at.
+
+## Requirements
+
+- Terraform 1.0 or later
+- A running Nimisto panel, an account on it with API access, and an API token
+  created in the panel under **Account > API Keys**. DNSSEC and secondary zones
+  are enabled per user group by the administrator
+- Go 1.26 or later, to build from source
+
+## Installation
+
+The provider is published on the Terraform Registry. Declare it and run
+`terraform init`:
+
+```hcl
+terraform {
+  required_version = ">= 1.0"
+
+  required_providers {
+    nimisto = {
+      source  = "nimisto/nimisto"
+      version = "~> 1.0"
+    }
+  }
+}
+```
+
+## Authentication
+
+Leave the address of your panel's API and the token in the environment and the
+provider block stays empty:
+
+```shell
+export NIMISTO_API_URL="https://api.dns.example.com/v1"
+export NIMISTO_API_TOKEN="nim_xxxxxxxxxxxxxxxxxxxx"
+terraform plan
+```
+
+```hcl
+provider "nimisto" {}
+```
+
+Or pass them explicitly, when the token comes from a variable or a secret manager:
+
+```hcl
+provider "nimisto" {
+  api_url   = "https://api.dns.example.com/v1"
+  api_token = var.nimisto_api_token
+}
+
+variable "nimisto_api_token" {
+  type      = string
+  sensitive = true
+}
+```
+
+| Setting | Attribute | Environment variable | Default |
+|---------|-----------|----------------------|---------|
+| API token | `api_token` | `NIMISTO_API_TOKEN` | none, required |
+| API endpoint | `api_url` | `NIMISTO_API_URL` | none, required |
+
+The attribute wins over the environment variable when both are set.
+
+Scope the token to what the configuration touches: `zones.read` and `zones.write`
+for `nimisto_zone` and `nimisto_dnssec`, `records.read` and `records.write` for
+`nimisto_record`.
+
+## Quickstart
+
+A zone, its records and DNSSEC in one apply:
+
+```hcl
+terraform {
+  required_version = ">= 1.0"
+
+  required_providers {
+    nimisto = {
+      source  = "nimisto/nimisto"
+      version = "~> 1.0"
+    }
+  }
+}
+
+provider "nimisto" {} # reads NIMISTO_API_URL and NIMISTO_API_TOKEN
+
+resource "nimisto_zone" "example" {
+  name = "example.com"
+}
+
+resource "nimisto_record" "apex" {
+  zone_id = nimisto_zone.example.id
+  type    = "A"
+  name    = "@"
+  content = "203.0.113.10"
+  ttl     = 300
+}
+
+resource "nimisto_record" "www" {
+  zone_id = nimisto_zone.example.id
+  type    = "CNAME"
+  name    = "www"
+  content = "example.com"
+  ttl     = 300
+}
+
+resource "nimisto_record" "mx" {
+  zone_id  = nimisto_zone.example.id
+  type     = "MX"
+  name     = "@"
+  content  = "mail.example.com"
+  priority = 10
+}
+
+resource "nimisto_dnssec" "example" {
+  zone_id = nimisto_zone.example.id
+}
+
+# Delegate the domain to these at your registrar, then publish the DS records
+# there to complete the DNSSEC chain of trust.
+output "nameservers" {
+  value = nimisto_zone.example.nameservers
+}
+
+output "ds_records" {
+  value = nimisto_dnssec.example.ds_records
+}
+```
+
+## What the provider covers
+
+| Kind | Name | Purpose |
+|------|------|---------|
+| Resource | `nimisto_zone` | A DNS zone, primary or secondary |
+| Resource | `nimisto_record` | One value in a record set |
+| Resource | `nimisto_dnssec` | DNSSEC signing for a zone |
+| Data source | `nimisto_zone` | Look up a zone that already exists on the account |
+
+Full attribute reference for each:
+[Registry documentation](https://registry.terraform.io/providers/nimisto/nimisto/latest/docs),
+or [`docs/`](docs) in this repository, which is what the Registry renders.
+
+### nimisto_zone
+
+```hcl
+resource "nimisto_zone" "example" {
+  name = "example.com"
+}
+```
+
+`ns_group` selects the nameserver group that serves the zone; omitted, the
+account's default group is used. The valid values are the groups available on
+your account, listed in the control panel and returned by the API.
+
+**`ns_group` is the only attribute that changes in place.** Moving a zone to
+another group keeps the zone, its identifier and all of its records, and
+refreshes `nameservers`; update the delegation at your registrar afterwards.
+Every other attribute (`name`, `type`, `master_ip`) forces replacement, and
+replacing a zone deletes it together with every record in it, including records
+Terraform does not manage.
+
+A secondary zone is transferred from your own primary server rather than edited
+here:
+
+```hcl
+resource "nimisto_zone" "secondary" {
+  name      = "example.net"
+  type      = "slave"
+  master_ip = "203.0.113.53"
+}
+```
+
+### nimisto_record
+
+Supported types: `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `SRV`, `CAA`, `PTR`,
+`ALIAS`, `DNAME`, `DS`, `TLSA`.
+
+`content` carries the record's primary value and nothing else. Everything else
+the type needs has its own attribute:
+
+| Type | `content` | Other attributes |
+|------|-----------|------------------|
+| `A`, `AAAA` | the address | |
+| `CNAME`, `PTR`, `ALIAS`, `DNAME`, `NS` | the target hostname | |
+| `MX` | the mail host | `priority` |
+| `SRV` | the target host | `priority`, `weight`, `port` |
+| `TXT` | the text, unquoted | |
+| `CAA` | the issuer | `flags`, `tag` |
+| `DS` | the digest | `keytag`, `algorithm`, `digest_type` |
+| `TLSA` | the certificate association data | `usage`, `selector`, `matching_type` |
+
+So an `MX` record is `content = "mail.example.com"` with `priority = 10`, never
+`content = "10 mail.example.com"`.
+
+The zone's own `NS` records at the apex come from its nameserver group and are
+not managed here; `NS` records for a delegated subdomain are.
+
+Several values at one name, with `for_each`:
+
+```hcl
+resource "nimisto_record" "edge" {
+  for_each = toset(["203.0.113.10", "203.0.113.11"])
+
+  zone_id = nimisto_zone.example.id
+  type    = "A"
+  name    = "@"
+  content = each.value
+  ttl     = 300
+}
+```
+
+#### A TTL belongs to the record set
+
+Every value sharing a name and a type is one record set, and the TTL is a
+property of that set rather than of the single value. Setting `ttl` on one
+`nimisto_record` retimes all of them.
+
+Give every record in a set the same `ttl`, as the `for_each` above does. Two
+resources at the same name and type with different TTLs will
+overwrite each other on every apply, and the plan will never come out empty.
+
+Left unset, an existing set keeps its TTL and a new one gets the panel
+default; either way the effective value is read back into state.
+
+#### Ids change with content
+
+A record's id is derived from its content, so editing `content` gives the record
+a new id. This is an update, not a replacement: the new id comes back in the same
+apply, and the old id no longer exists.
+
+### nimisto_dnssec
+
+```hcl
+resource "nimisto_dnssec" "example" {
+  zone_id = nimisto_zone.example.id
+}
+```
+
+Creating the resource enables signing, destroying it disables signing. Keys are
+held by the panel, so there is nothing to update: the resource has no editable
+attribute, and changing `zone_id` replaces it.
+
+Publish the exported `ds_records` at the domain's registrar to complete the
+chain of trust; Terraform does not do that step. Before destroying this
+resource, remove the DS records at the registrar: a DS pointing at a zone that
+is no longer signed makes validating resolvers refuse the whole domain.
+
+### nimisto_zone (data source)
+
+```hcl
+data "nimisto_zone" "existing" {
+  name = "example.com"
+}
+
+resource "nimisto_record" "www" {
+  zone_id = data.nimisto_zone.existing.id
+  type    = "A"
+  name    = "www"
+  content = "203.0.113.10"
+  ttl     = 300
+}
+```
+
+Manages records in a zone without adopting the zone itself. The lookup matches
+the stored name exactly, so write the domain the way the panel holds it:
+lower-case, no trailing dot, punycode for an internationalised domain.
+
+## Import
+
+All three resources support `terraform import`:
+
+```shell
+# Zone, by its identifier
+terraform import nimisto_zone.example zK7mPq2R
+
+# Record, by <zone_id>/<record_id>
+terraform import nimisto_record.www zK7mPq2R/4d0f7a1b9c2e5386
+
+# DNSSEC, by the identifier of the zone it signs
+terraform import nimisto_dnssec.example zK7mPq2R
+```
+
+## Names as the panel stores them
+
+Zone and record names are stored lower-cased, without a trailing dot, and in
+punycode for an internationalised name. The provider keeps the spelling you
+wrote when it means the same name, so `Example.com`, `example.com.` and a
+national-script domain do not turn into permanent drift.
+
+A zone or record deleted outside Terraform drops out of state on the next
+refresh, and the following plan recreates it.
+
+## Development
+
+```shell
+go build ./...
+go vet ./...
+go test ./...
+```
+
+To try a local build against real configuration, point Terraform at the compiled
+binary instead of the Registry. Install it, then add a `dev_overrides` block to
+`~/.terraformrc`:
+
+```shell
+go install .
+```
+
+```hcl
+provider_installation {
+  dev_overrides {
+    "nimisto/nimisto" = "/home/you/go/bin"
+  }
+
+  direct {}
+}
+```
+
+With an override in place Terraform skips `terraform init` for this provider and
+warns on every command.
+
+The Registry documentation in [`docs/`](docs) is generated from the schema
+descriptions in `internal/provider/` and the examples in [`examples/`](examples).
+Edit those, never `docs/` by hand, and regenerate:
+
+```shell
+go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@latest generate
+```
+
+CI builds, vets, tests, and fails if the regenerated documentation differs from
+what is committed.
+
+## Contributing
+
+Issues and pull requests are welcome at
+[github.com/nimisto/terraform-provider-nimisto](https://github.com/nimisto/terraform-provider-nimisto/issues).
+Please keep `go vet` and `gofmt` clean, add or update the schema descriptions
+when you change an attribute, regenerate `docs/`, and record user-visible changes
+in [`CHANGELOG.md`](CHANGELOG.md) under `## [Unreleased]`.
+
+## Related projects
+
+- [Nimisto CLI](https://github.com/nimisto/cli): zone and record management from
+  the shell, plus declarative DNS-as-Code in YAML
+- [certbot-dns-nimisto](https://github.com/nimisto/certbot-dns-nimisto): DNS-01
+  challenges for wildcard certificates
+- [octodns-nimisto](https://github.com/nimisto/octodns-nimisto): multi-provider
+  DNS-as-Code with OctoDNS
+
+## Links
+
+- **Provider documentation**: [registry.terraform.io/providers/nimisto/nimisto](https://registry.terraform.io/providers/nimisto/nimisto/latest/docs)
+- **Website and documentation**: [nimisto.org](https://nimisto.org)
+
+## License
+
+[Apache-2.0](LICENSE)
